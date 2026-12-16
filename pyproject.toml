@@ -1,0 +1,31 @@
+[project]
+name = "ai-video-automation-tool"
+version = "0.1.0"
+description = "A local production studio for narrated stick-figure videos"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {file = "LICENSE"}
+dependencies = [
+    "av>=14,<18",
+    "filelock>=3.16,<4",
+    "imageio-ffmpeg>=0.6,<1",
+    "pillow>=11,<13",
+    "pydantic>=2.10,<3",
+    "requests>=2.32,<3",
+    "streamlit>=1.50,<2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100

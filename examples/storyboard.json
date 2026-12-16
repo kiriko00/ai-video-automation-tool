@@ -1,0 +1,36 @@
+{
+  "title": "Why Your To-Do List Feels Like a Traffic Jam",
+  "description": "A stick figure and a one-lane bridge show how a crowded attention span can turn simple tasks into gridlock.",
+  "thumbnail_text": "Attention Traffic Jam",
+  "character": "Mica, a charcoal stick figure with a round head, two dot eyes, a triangular vermilion neckerchief and a tiny notch in the right edge of the head outline. Keep the long limbs and simple mitten hands consistent.",
+  "style_notes": "Warm textured paper, geometric props drawn in charcoal, and vermilion reserved for the neckerchief and one point of emphasis in each shot.",
+  "scenes": [
+    {
+      "beat": "hook",
+      "narration": "Your to-do list isn't a pile of work. It's traffic trying to cross a one-lane bridge.",
+      "illustration": "A waist-high side view of Mica standing above a tiny bridge jammed with miniature carts, each carrying a different work tool. Frame the character and bridge above the lower fifth.",
+      "animation": "Start with the composition intact. Carts crowd forward one at a time and stop when they reach the bridge. Mica leans closer as the camera gently pushes in.",
+      "camera": "push in",
+      "animate": true,
+      "seconds": 7
+    },
+    {
+      "beat": "setup",
+      "narration": "Every time you switch tasks, the next cart has to slow down and change places.",
+      "illustration": "Overhead view of the one-lane bridge. Mica is at a small switchback, trying to wave a yellow cart around a blue one. Show the confused route with curved tire tracks.",
+      "animation": "The carts creep, trade positions, and pause with a soft bounce. Hold the overhead angle and keep Mica's neckerchief visible.",
+      "camera": "pan right",
+      "animate": false,
+      "seconds": 7
+    },
+    {
+      "beat": "payoff",
+      "narration": "Let one cart cross before you send another. The bridge was wide enough all along.",
+      "illustration": "Wide view of the now-clear bridge with Mica at the near end. One bright cart rolls toward a quiet patch of sunlit paper. The rest are parked neatly on the far left.",
+      "animation": "Follow the single bright cart across the bridge while Mica lowers the traffic flag. Ease to a stop as the cart reaches the open space.",
+      "camera": "pull back",
+      "animate": true,
+      "seconds": 7
+    }
+  ]
+}
