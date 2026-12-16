@@ -163,3 +163,59 @@ def test_broken_completed_download_can_be_replaced_with_new_approval(studio):
     assert snapshot.jobs["reference"].state == "ready"
     assert snapshot.job_history[0].state == "download"
     assert len(provider.requests) == 2
+
+
+def test_known_cost_increase_or_estimation_failure_prevents_paid_batch(studio):
+    store, project, provider = studio
+    pipeline = Pipeline(store, provider)
+    quote = pipeline.quote(project.id, "reference", [])
+    provider.price = 3
+    with pytest.raises(StudioError, match="estimate increased"):
+        pipeline.submit(project.id, quote, approved=True)
+    provider.estimate_failure = True
+    with pytest.raises(StudioError, match="Could not recheck"):
+        pipeline.submit(project.id, quote, approved=True)
+    with pytest.raises(StudioError, match="Estimate failed"):
+        pipeline.quote(project.id, "reference", [])
+    assert not provider.requests
+    assert not store.load(project.id).jobs
+
+
+def test_failed_replacement_can_restore_compatible_image_without_credits(studio):
+    store, project, provider = studio
+    pipeline = Pipeline(store, provider)
+    produce(pipeline, project, "reference")
+    first = project.scene_ids[0]
+    key = f"image:{first}"
+    produce(pipeline, project, "image", [first])
+    original = store.load(project.id).jobs[key]
+    quote = pipeline.quote(project.id, "image", [first], replace=True)
+    pipeline.submit(project.id, quote, approved=True)
+    with pytest.raises(StudioError, match="no compatible"):
+        pipeline.restore(project.id, key)
+    job_id = store.load(project.id).jobs[key].job_id
+    provider.records[job_id].update(
+        status="failed", fail_reason="Result https://cdn.example/signed?key=test"
+    )
+    pipeline.refresh(project.id)
+    assert "key=test" not in store.load(project.id).jobs[key].error
+    pipeline.restore(project.id, key)
+    latest = store.load(project.id)
+    assert latest.jobs[key] == original
+    assert latest.job_history[-1].job_id == job_id
+    assert len(provider.requests) == 3
+
+
+def test_refresh_repairs_completed_local_file_without_provider_auth(studio, monkeypatch):
+    store, project, provider = studio
+    pipeline = Pipeline(store, provider)
+    produce(pipeline, project, "reference")
+    store.edit(project.id, lambda item: setattr(item.jobs["reference"], "state", "download"))
+
+    def unauthenticated():
+        pytest.fail("A validated local file should not require remote credentials.")
+
+    monkeypatch.setattr(provider, "context", unauthenticated)
+    assert pipeline.refresh(project.id) == 0
+    assert store.load(project.id).jobs["reference"].state == "ready"
+    assert len(provider.downloads) == 1

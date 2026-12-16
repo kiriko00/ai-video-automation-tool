@@ -1,6 +1,6 @@
 # AI Video Automation Tool
 
-A local Python studio for turning a concept into an original, narrated stick-figure video. Write or import a storyboard, approve Higgsfield generation in batches, review the assets, and render a YouTube-ready package with FFmpeg.
+A local Python and Streamlit studio for producing narrated stick-figure videos. Bring a concept, edit the storyboard, review a consistent character across shots, and export a complete YouTube package. The studio keeps track of paid jobs and lets you resume production or redo one scene at a time.
 
 | Production mode | Visual treatment |
 | --- | --- |
@@ -9,6 +9,14 @@ A local Python studio for turning a concept into an original, narrated stick-fig
 | Fully Animated | Every scene uses a Higgsfield image-to-video clip |
 
 All modes support **16:9 landscape** and **9:16 vertical** exports at 720p or 1080p. Every illustrated shot uses the same generated character reference. Actual narration length drives the timeline, regardless of the target length entered during planning.
+
+## In the studio
+
+![Storyboard workspace showing a scene's narration, illustration prompt, animation prompt, and pacing controls](docs/screenshots/storyboard.png)
+
+![Production workspace showing animation prerequisites, credit estimate controls, and per-stage asset readiness](docs/screenshots/production.png)
+
+These screenshots show the running Streamlit app with the included storyboard imported into an empty project. The production screen shows the stage before any media generation.
 
 ## Install
 
@@ -45,11 +53,14 @@ $env:Path = "$PWD\.tools\node_modules\.bin;$env:Path"
 higgsfield auth login
 higgsfield workspace list
 higgsfield workspace set <workspace_id>
+higgsfield workspace status
 higgsfield account status
 higgsfield voices list
 ```
 
 Copy a returned voice ID and its type into the app's Setup page, then select a compatible speech engine. **Setup → Connections and voice catalog** lists voices and checks the installed tools and accounts. The app uses the selected CLI workspace and standard generation credits. Web-only unlimited-generation offers do not cover these jobs. [Higgsfield integration billing](https://higgsfield.ai/creator-hub/help-center/integrations/what-is-higgsfield-mcp)
+
+The installer pins the current npm release checked for this project, Higgsfield CLI 1.2.2. An open upstream report describes browser sign-in failures on Windows with 1.2.2 and 1.2.3. If the sign-in page rejects the method, check Higgsfield's release and support channels before starting production. Keep the selected workspace fixed while quoting, submitting, or retrieving paid jobs. [CLI releases](https://github.com/higgsfield-ai/cli/releases) · [Upstream sign-in report](https://github.com/higgsfield-ai/cli/issues/124)
 
 ### Codex planning
 
@@ -75,13 +86,38 @@ Streamlit listens on `http://127.0.0.1:8501` by default. The studio is meant for
 
 ### Costs and recovery
 
-- **Credit approval.** Each batch shows its model, selected assets, and provider-supplied estimates before submission. Estimates expire after 10 minutes. Unpriced jobs require an additional explicit approval. Estimates do not cap the provider's final charges.
+- **Credit approval.** Each batch shows its model, selected assets, relevant generation settings, and credit estimates. Quotes expire after 10 minutes. The app rechecks priced requests before beginning submission and asks for a fresh approval if a price increases. When the provider confirms that a price is unavailable, the batch requires a separate approval for its unpriced jobs. An authentication, network, or malformed-estimate error stops the quote. The provider controls the final charge.
 - **Persistent jobs.** The app records each intent before submitting and saves the returned job ID before polling. It can resume a remotely running job or retry a failed download from its existing ID. Use **Refresh saved jobs** after reopening a project.
 - **Uncertain submissions.** If a request may have reached Higgsfield before connectivity was lost, the app blocks repeat submission for that asset. Check Higgsfield's generation history. In **Generation log and recovery**, enter the matching job ID, or clear the attempt after verifying no matching job exists. Clearing a job enables a new quote and approval.
-- **Selective replacement.** Changing narration invalidates its voice clip, and changing a visual prompt invalidates that scene's illustration and dependent animation. Changing the character reference invalidates its dependent illustrations. Unchanged assets remain available. Previous attempts are kept in project history.
+- **Selective replacement.** Changing narration invalidates its voice clip, and changing a visual prompt invalidates that scene's illustration and dependent animation. Changing the character reference invalidates its dependent illustrations. Unchanged assets remain available. Use **Restore previous asset** in the generation log to recover a compatible earlier version, including after a failed replacement, without generating it again.
 - **Project files.** Project JSON and media live in `projects/<id>/`. Set `AI_VIDEO_PROJECTS` to change the root directory. Back up the complete project folder to preserve exports, assets, and generation history. Project files contain creative material and job IDs. CLI credentials remain in the CLIs' own stores.
 
 ## Architecture and provider interfaces
+
+```mermaid
+flowchart TD
+    Brief["Video concept, style and target duration"] --> Plan["Codex planner or storyboard JSON import"]
+    Plan --> Review["Review script, character and scene directions"]
+    Review --> Gate1["Estimate and approve reference credit cost"]
+    Gate1 --> Reference["Higgsfield character reference"]
+    Reference --> Gate2["Estimate and approve illustration costs"]
+    Gate2 --> Image["Higgsfield illustrations with character reference"]
+    Review --> Gate3["Estimate and approve narration costs"]
+    Gate3 --> Voice["Higgsfield scene narration and measured audio lengths"]
+    Image --> Mode{"Scene uses animation?"}
+    Mode -- "Local camera motion" --> Still["FFmpeg camera move from the illustration"]
+    Mode -- "Higgsfield animation" --> Gate4["Estimate and approve image-to-video costs"]
+    Voice --> Gate4
+    Gate4 --> Video["Higgsfield clip with illustration as the start frame"]
+    Still --> Edit["Sync scenes to narration, captions and optional music"]
+    Video --> Edit
+    Voice --> Edit
+    Edit --> Export["MP4, SRT, script, storyboard, thumbnail and publishing copy"]
+    Jobs["Local project JSON · approvals, job IDs and recovery"] --- Reference
+    Jobs --- Image
+    Jobs --- Voice
+    Jobs --- Video
+```
 
 | Component | Role |
 | --- | --- |
@@ -105,14 +141,23 @@ Higgsfield's official MCP connector also uses authenticated plan credits and exp
 ```sh
 uv sync --locked --python 3.12
 uv run --locked ruff check .
+uv run --locked ruff format --check .
 uv run --locked pytest -q
 ```
 
-GitHub Actions installs locked dependencies and runs the suite on Linux, macOS, and Windows. Tests mock provider commands and responses, isolate project files, and cover credit approval, changed plans and workspaces, job-ID recovery, missing assets, selective regeneration, storyboard import, and the Streamlit workflow. The render smoke tests use real FFmpeg and fixture-only images, audio, and clips to verify landscape Illustrated and portrait Hybrid exports, mime-compatible video, audio and subtitle tracks, burnt captions, the music mix, scene previews, and the ZIP package. The suite uses no accounts and sends no paid generation requests. Production requires real provider results.
+| Verification | Evidence |
+| --- | --- |
+| Local application | macOS tests on Python 3.11 and 3.12. Headless Chromium exercised project creation, storyboard import, scene review, and production and export prerequisites. |
+| Provider contracts | Official CLI documentation, installed command help, and isolated signed-out CLI checks. Automated tests mock both providers and cover changed prices, approval, job recovery, asset validation, and selective regeneration. |
+| Real video rendering | FFmpeg created landscape Illustrated, vertical Hybrid, and landscape Fully Animated exports from isolated fixture media. Tests inspect video and audio streams, subtitle timing, captions, music, previews, and ZIP contents. |
+| GitHub Actions | The workflow is configured for Ubuntu, macOS, and Windows. Its syntax and target wheel resolution were checked locally. Hosted results for this revision are pending. |
+| Live accounts and media | Browser authorization, account-specific quotes, remote generation, and live character consistency remain unverified. The test suite uses no provider accounts or generation credits. |
+
+Production uses the user's selected provider workspace and downloaded generation results. Test doubles and fixture media live in the test suite.
 
 ## Limitations
 
-- Live authenticated Higgsfield and Codex generation was not exercised during development. Provider models, pricing, available voices, and workspace access can change. Use the CLI version and account checks in Setup when troubleshooting.
+- Provider models, pricing, available voices, and workspace access can change. Use the CLI version and account checks in Setup when troubleshooting. The app prevents duplicate submissions from its own approval and retry paths. An interrupted CLI submission can still require checking Higgsfield history to establish whether the provider accepted it.
 - The planning duration is a target. Recorded speech and short pauses set the rendered length. Kling 3.0 supports clips up to 15 seconds and Veo 3.1 supports 4, 6, or 8 seconds. The editor trims, retimes, or holds the final frame to fit. Split unusually long scenes before animating them. [Kling 3.0](https://higgsfield.ai/kling/3) · [Model catalog](https://github.com/higgsfield-ai/cli/blob/main/MODELS.md)
 - Subtitle cues are phrase-level estimates within each measured narration clip. They have no word-level forced alignment. Generative models can still drift from the original character design, so review each scene before publication.
 - Generation uses one selected Higgsfield workspace per project and a single active task per project. Large renders and provider results consume local disk space. Finished exports and previous assets remain on disk for recovery.

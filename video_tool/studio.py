@@ -42,6 +42,7 @@ from .pipeline import (
     render_inputs,
     render_signature,
     request_for,
+    restorable_attempt,
 )
 from .providers import CodexPlanner, Higgsfield, import_plan, storyboard_schema
 from .render import EXPORT_FILES, preview_path, render_preview, render_project
@@ -178,7 +179,8 @@ def launch() -> None:
     page = st.sidebar.radio(
         "Workspace", ("Setup", "Storyboard", "Production", "Export"), key="workspace-page"
     )
-    st.sidebar.caption(f"Project files\n\n{store.folder(project_id)}")
+    with st.sidebar.expander("Project files"):
+        st.caption(str(store.folder(project_id)))
     workspace(store, project_id, page)
 
 
@@ -469,6 +471,13 @@ def storyboard(store: Store, project: Project, busy: bool) -> None:
     count.metric("Scenes", len(plan.scenes))
     runtime.metric("Storyboard duration", f"{sum(scene.seconds for scene in plan.scenes):.0f}s")
     words.metric("Narration words", sum(len(scene.narration.split()) for scene in plan.scenes))
+    fast = [
+        str(index)
+        for index, scene in enumerate(plan.scenes, 1)
+        if len(scene.narration.split()) > max(7, 2.9 * scene.seconds)
+    ]
+    if fast:
+        st.caption(f"Scenes {', '.join(fast)} may need more time for the narration to breathe.")
     with st.expander("Character, art direction and publishing copy"):
         with st.form(f"art-direction-{project.id}"):
             character = st.text_area("Character description", plan.character, max_chars=1800)
@@ -621,21 +630,40 @@ def production(store: Store, project: Project, busy: bool) -> None:
         key=f"replace-{project.id}-{stage}",
         disabled=busy,
     )
+    blocked = {}
+    available = []
+    for scene_id in [None] if stage == "reference" else all_ids:
+        try:
+            request_for(store, project, stage, scene_id)
+        except StudioError as exc:
+            blocked[labels.get(scene_id, "Character reference")] = str(exc)
+        else:
+            available.append(scene_id)
+    if blocked:
+        reasons = list(dict.fromkeys(blocked.values()))
+        if len(reasons) == 1 and not available:
+            st.info(reasons[0])
+        else:
+            with st.expander(f"{len(blocked)} item(s) waiting on prerequisites"):
+                for label, reason in blocked.items():
+                    st.caption(f"{label} · {reason}")
+    if stage == "video" and not all_ids:
+        st.info("The current mode and storyboard use local camera motion for every scene.")
     if stage == "reference":
         selected = []
     else:
         selected = st.multiselect(
             "Scenes to quote",
-            all_ids,
-            default=all_ids,
+            available,
+            default=[] if replace else available,
             format_func=labels.__getitem__,
-            key=f"stage-scenes-{project.id}-{stage}",
+            key=f"stage-scenes-{project.id}-{stage}-{replace}",
         )
     left, right = st.columns(2)
     if left.button(
         "Get credit estimate",
         type="primary",
-        disabled=busy or (stage != "reference" and not selected),
+        disabled=busy or (not available if stage == "reference" else not selected),
     ):
         st.session_state.pop(f"quote-{project.id}", None)
         start(
@@ -669,7 +697,13 @@ def show_quote(project: Project, pipeline: Pipeline, quote: Quote, busy: bool) -
             cost = (
                 f"{line.credits:g} credits" if line.credits is not None else "Estimate unavailable"
             )
-            st.text(f"{label}   ·   {request.model}   ·   {cost}")
+            args = dict(zip(request.args[::2], request.args[1::2], strict=True))
+            options = [args[flag] for flag in ("--aspect_ratio", "--resolution") if flag in args]
+            if "--duration" in args:
+                options.append(f"{args['--duration']}s")
+            if "--variant" in args:
+                options.append(args["--variant"])
+            st.text("   ·   ".join([label, request.model, *options, cost]))
             if line.warning:
                 st.caption(line.warning)
         unknown = sum(line.credits is None for line in quote.lines)
@@ -787,6 +821,26 @@ def show_job_log(project: Project, pipeline: Pipeline, busy: bool) -> None:
             st.caption(
                 f"{len(project.job_history)} previous attempt(s) are preserved in project.json."
             )
+        labels = scene_labels(project)
+        restorable = {
+            key: f"{STAGES[job.request.stage]} · {labels.get(key.partition(':')[2], 'Character reference')}"
+            for key, job in project.jobs.items()
+            if restorable_attempt(pipeline.store, project, key)
+        }
+        if restorable:
+            picked = st.selectbox(
+                "Asset with a compatible previous version",
+                list(restorable),
+                format_func=restorable.__getitem__,
+                key=f"restore-{project.id}",
+            )
+            if st.button("Restore previous asset", disabled=busy):
+                try:
+                    pipeline.restore(project.id, picked)
+                except (StudioError, OSError, ValidationError) as exc:
+                    user_error(exc)
+                else:
+                    st.rerun()
         for key, job in project.jobs.items():
             if job.state != "submitting":
                 continue

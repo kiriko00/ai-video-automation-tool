@@ -19,6 +19,7 @@ SAMPLE_RATE = 48_000
 FPS = 30
 LEAD = 0.12
 TAIL = 0.16
+AUDIO_FORMATS = "aac,flac,matroska,webm,mov,mp3,ogg,wav"
 
 
 @lru_cache(maxsize=1)
@@ -64,9 +65,12 @@ def ffmpeg(*args, cwd=None, timeout=600) -> str:
 
 def normalize_audio(source: Path, target: Path, *, music=False) -> None:
     target_loudness = -20 if music else -16
+    maximum_seconds = 1800 if music else 600
     ffmpeg(
         "-protocol_whitelist",
         "file,pipe",
+        "-format_whitelist",
+        AUDIO_FORMATS,
         "-i",
         source,
         "-map",
@@ -79,10 +83,17 @@ def normalize_audio(source: Path, target: Path, *, music=False) -> None:
         2 if music else 1,
         "-c:a",
         "pcm_s16le",
+        "-t",
+        maximum_seconds + 1,
         target,
     )
-    if wav_seconds(target) <= 0:
+    seconds = wav_seconds(target)
+    if seconds <= 0:
         raise StudioError("The audio file contains no playable samples.")
+    if seconds > maximum_seconds:
+        raise StudioError(
+            f"The audio track is longer than the {maximum_seconds // 60}-minute limit."
+        )
 
 
 def wav_seconds(path: Path) -> float:
@@ -118,7 +129,7 @@ def video_info(path: Path) -> tuple[float, str, str]:
 def ingest(source: Path, target: Path, stage: str) -> None:
     if stage in {"image", "reference"}:
         try:
-            with Image.open(source) as image:
+            with Image.open(source, formats=("PNG", "JPEG", "WEBP", "AVIF")) as image:
                 if image.width * image.height > 32_000_000:
                     raise StudioError("The illustration exceeds the supported image size.")
                 normalized = ImageOps.exif_transpose(image).convert("RGBA")

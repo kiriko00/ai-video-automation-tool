@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw
 
 from video_tool.media import ffmpeg
 from video_tool.models import Project, Settings, Storyboard
-from video_tool.providers import ProviderError
+from video_tool.providers import CostUnavailable, ProviderError
 from video_tool.storage import Store
 
 
@@ -28,6 +28,8 @@ class MockHiggsfield:
         self.fail_submit = False
         self.fail_download = False
         self.unknown_cost = False
+        self.estimate_failure = False
+        self.price = 2.5
         self.pending = False
 
     def context(self):
@@ -37,9 +39,11 @@ class MockHiggsfield:
         return self.scope
 
     def estimate(self, request):
+        if self.estimate_failure:
+            raise ProviderError("Higgsfield could not connect.")
         if self.unknown_cost:
-            raise ProviderError("Estimate unavailable in the test account.")
-        return 2.5
+            raise CostUnavailable("Estimate unavailable in the test account.")
+        return self.price
 
     def submit(self, request):
         self.requests.append(request)

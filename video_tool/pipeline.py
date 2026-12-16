@@ -5,14 +5,14 @@ from __future__ import annotations
 import math
 import tempfile
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from filelock import Timeout
 
-from .media import ingest, wav_seconds
+from .media import LEAD, TAIL, ingest, wav_seconds
 from .models import Job, Project, Quote, QuoteLine, Request, digest, now
-from .providers import Higgsfield, ProviderError
+from .providers import CostUnavailable, Higgsfield, ProviderError, safe_provider_detail, single_line
 from .storage import Store, StudioError
 
 QUOTE_LIFETIME = timedelta(minutes=10)
@@ -131,7 +131,7 @@ def request_for(store: Store, project: Project, stage: str, scene_id: str | None
             raise StudioError(
                 "Complete the current illustration and narration before quoting animation."
             )
-        seconds = wav_seconds(store.asset(project.id, voice)) + 0.28
+        seconds = wav_seconds(store.asset(project.id, voice)) + LEAD + TAIL
         prompt = (
             "Use the supplied illustration as the exact first frame. Preserve character "
             "identity, thin linework, palette and proportions throughout. No invented text, "
@@ -192,6 +192,30 @@ def scene_inputs(store: Store, project: Project, entry):
         if animation is None:
             raise StudioError("Animation is missing or out of date.")
     return entry, image, voice, animation
+
+
+def restorable_attempt(store: Store, project: Project, key: str) -> Job | None:
+    current = project.jobs.get(key)
+    if current is None or current.state in {"queued", "in_progress", "submitting"}:
+        return None
+    if current.state == "download" and not current.error:
+        return None
+    stage, _, scene_id = key.partition(":")
+    try:
+        request = request_for(store, project, stage, scene_id or None)
+    except StudioError:
+        return None
+    return next(
+        (
+            job
+            for job in reversed(project.job_history)
+            if job.state == "ready"
+            and job.job_id
+            and job.request.signature == request.signature
+            and store.asset(project.id, job).is_file()
+        ),
+        None,
+    )
 
 
 def render_signature(project: Project, inputs) -> str:
@@ -274,19 +298,23 @@ class Pipeline:
         requests = self._requests(project, stage, scene_ids, replace)
         scope = self.provider.context()
         self._check_scope(project, scope)
+        started = now()
         lines = []
         for index, request in enumerate(requests, start=1):
             progress(f"Checking credit estimate {index}/{len(requests)}")
             try:
                 lines.append(QuoteLine(request=request, credits=self.provider.estimate(request)))
-            except ProviderError as exc:
+            except CostUnavailable as exc:
                 lines.append(QuoteLine(request=request, warning=str(exc)))
+            except ProviderError as exc:
+                raise StudioError(f"Estimate failed for {request.key}. {exc}") from exc
         if self.provider.workspace_scope() != scope:
             raise StudioError(
                 "The Higgsfield workspace changed while checking costs. Get a new quote."
             )
         return Quote(
             scope=scope,
+            created=started,
             stage=stage,
             keys=scene_ids,
             replace=replace,
@@ -326,9 +354,14 @@ class Pipeline:
                 self._check_scope(project, scope)
                 if scope != quote.scope:
                     raise StudioError("The active Higgsfield workspace changed. Get a new quote.")
+                self._verify_prices(quote, progress)
                 project.used_quotes.append(quote.id)
                 self.store.save(project)
                 for index, line in enumerate(quote.lines, start=1):
+                    if now() - quote.created > QUOTE_LIFETIME:
+                        raise StudioError(
+                            "The quote expired during this batch. Requote remaining jobs."
+                        )
                     if self.provider.workspace_scope() != scope:
                         raise StudioError(
                             "The Higgsfield workspace changed. Remaining jobs were not submitted."
@@ -337,6 +370,24 @@ class Pipeline:
                     self._submit_line(project, scope, line)
         except Timeout as exc:
             raise StudioError("Another operation is using this project.") from exc
+
+    def _verify_prices(self, quote: Quote, progress) -> None:
+        priced = [line for line in quote.lines if line.credits is not None]
+        for index, line in enumerate(priced, start=1):
+            progress(f"Rechecking approved price {index}/{len(priced)}")
+            try:
+                current = self.provider.estimate(line.request)
+            except ProviderError as exc:
+                raise StudioError(
+                    f"Could not recheck an approved price. Get a new quote. {exc}"
+                ) from exc
+            if current > line.credits and not math.isclose(current, line.credits, abs_tol=1e-7):
+                raise StudioError(
+                    f"Higgsfield's estimate increased from {line.credits:g} to {current:g} credits. "
+                    "Get a new quote and approve the updated price."
+                )
+        if now() - quote.created > QUOTE_LIFETIME:
+            raise StudioError("The estimate expired during the price check. Get a new quote.")
 
     def _submit_line(self, project: Project, scope: str, line: QuoteLine) -> None:
         request = line.request
@@ -361,6 +412,20 @@ class Pipeline:
         try:
             with self.store.lock(project_id):
                 project = self.store.load(project_id)
+                # Installation is atomic after validation. A crash after that rename needs
+                # only a local JSON update, even if the user's remote session expired.
+                recovered = [
+                    job
+                    for job in project.jobs.values()
+                    if job.state == "download"
+                    and job.job_id
+                    and self.store.asset(project_id, job).is_file()
+                ]
+                for job in recovered:
+                    job.state = "ready"
+                    job.error = ""
+                if recovered:
+                    self.store.save(project)
                 jobs = [
                     job
                     for job in project.jobs.values()
@@ -398,14 +463,16 @@ class Pipeline:
 
     def _refresh_job(self, project: Project, job: Job) -> None:
         result = self.provider.inspect(job.job_id)
-        status = result["status"].lower()
+        if result.get("job_type") and result["job_type"] != job.request.model:
+            raise ProviderError("The provider returned a job for a different model.")
+        status = result["status"].strip().casefold()
         job.provider_status = status
         job.error = ""
         if status in TERMINAL_FAILURE:
             job.state = "failed"
             reason = result.get("fail_reason")
             job.error = f"Higgsfield reported {status}." + (
-                f" {reason[:400]}" if isinstance(reason, str) else ""
+                f" {safe_provider_detail(reason)[:400]}" if isinstance(reason, str) else ""
             )
             return
         if status != "completed":
@@ -419,7 +486,7 @@ class Pipeline:
         job.state = "download"
         self.store.save(project)
         url = result.get("result_url")
-        if not isinstance(url, str):
+        if not isinstance(url, str) or not url.strip():
             raise ProviderError(
                 "The completed job has no result URL. Refresh later or check Higgsfield Assets."
             )
@@ -455,16 +522,37 @@ class Pipeline:
             if (
                 result.get("job_type") != job.request.model
                 or not isinstance(params, dict)
-                or params.get("prompt") != expected_prompt
+                or not isinstance(params.get("prompt"), str)
+                or single_line(params["prompt"]) != single_line(expected_prompt)
             ):
                 raise StudioError("The provider job does not match the saved model and prompt.")
             # Check provider-recorded aspect, duration, voice and any other supplied scalar params.
             for flag, value in zip(job.request.args[::2], job.request.args[1::2], strict=True):
                 name = flag.removeprefix("--")
-                if name in params and str(params[name]) != value:
+                if name != "prompt" and name in params and str(params[name]) != value:
                     raise StudioError(f"The provider job has a different {name} parameter.")
+            if isinstance(result.get("created_at"), str):
+                try:
+                    created = datetime.fromisoformat(result["created_at"])
+                except ValueError:
+                    created = None
+                if created and created.tzinfo and created < job.started - timedelta(minutes=2):
+                    raise StudioError("The provider job predates this submission attempt.")
             job.job_id = job_id
             job.state = "queued"
             job.error = ""
+
+        self.store.edit(project_id, change)
+
+    def restore(self, project_id: str, key: str) -> None:
+        def change(project: Project):
+            previous = restorable_attempt(self.store, project, key)
+            if previous is None:
+                raise StudioError(
+                    "There is no compatible previous asset to restore for this request."
+                )
+            project.job_history.remove(previous)
+            project.job_history.append(project.jobs[key])
+            project.jobs[key] = previous
 
         self.store.edit(project_id, change)

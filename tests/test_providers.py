@@ -88,3 +88,68 @@ def test_manual_import_reports_required_fields():
         Project.model_validate({"name": "Example", "concept": "A story", "token": "fake"})
     with pytest.raises(providers.StudioError, match="scenes"):
         import_plan(b'{"title":"Missing scenes"}')
+
+
+def test_cost_and_create_send_complete_multiline_story_prompt(monkeypatch):
+    calls = []
+
+    def fake_command(args, **kwargs):
+        calls.append(args)
+        return '{"credits_exact": null, "credits": 2}' if args[2] == "cost" else f'["{JOB}"]'
+
+    monkeypatch.setattr(providers, "command", fake_command)
+    provider = Higgsfield("test-cli")
+    request = Request(
+        stage="voice",
+        key="voice:scene",
+        model="text2speech_v2",
+        args=["--prompt", "The first sentence.\n\nHere is the payoff.", "--voice_id", "voice-1"],
+    )
+    assert provider.estimate(request) == 2
+    assert provider.submit(request) == JOB
+    assert all(args[5] == "The first sentence. Here is the payoff." for args in calls)
+    assert "\n\n" in request.args[1]
+
+
+def test_unpriced_result_is_distinct_from_invalid_credit_response(monkeypatch):
+    provider = Higgsfield("test-cli")
+    request = Request(stage="reference", key="reference", model="nano_banana_2", args=[])
+    monkeypatch.setattr(providers, "command", lambda *args, **kwargs: '{"credits":null}')
+    with pytest.raises(providers.CostUnavailable):
+        provider.estimate(request)
+    monkeypatch.setattr(providers, "command", lambda *args, **kwargs: '{"credits":true}')
+    with pytest.raises(ProviderError, match="readable") as error:
+        provider.estimate(request)
+    assert not isinstance(error.value, providers.CostUnavailable)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://cdn.example/image", "https://@cdn.example/image", "https://cdn.example:8190/image"],
+)
+def test_asset_links_require_standard_https_without_userinfo(monkeypatch, url):
+    def unexpected_lookup(*args, **kwargs):
+        pytest.fail("A malformed or unusable link must be rejected before DNS.")
+
+    monkeypatch.setattr(providers.socket, "getaddrinfo", unexpected_lookup)
+    with pytest.raises(ProviderError, match="HTTPS"):
+        providers.validate_asset_url(url)
+
+
+def test_asset_link_resolution_requires_public_addresses(monkeypatch):
+    monkeypatch.setattr(
+        providers.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [
+            (0, 0, 0, "", ("127.0.0.1", 443)),
+        ],
+    )
+    with pytest.raises(ProviderError, match="public HTTPS"):
+        providers.validate_asset_url("https://assets.example/image")
+
+
+def test_provider_errors_remove_urls_and_bearer_values():
+    message = providers.safe_provider_detail(
+        "Expired https://assets.example/file?signature=fake and Bearer fixture-secret"
+    )
+    assert message == "Expired [provider URL] and Bearer [redacted]"

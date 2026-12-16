@@ -3,6 +3,7 @@ name: Tests
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -29,6 +30,8 @@ jobs:
       - name: Install locked Python dependencies
         run: uv sync --locked --python ${{ matrix.python }}
       - name: Check code
-        run: uv run --locked ruff check .
+        run: |
+          uv run --locked ruff check .
+          uv run --locked ruff format --check .
       - name: Test orchestration, UI, and FFmpeg video assembly
         run: uv run --locked pytest -q
